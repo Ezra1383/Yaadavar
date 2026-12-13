@@ -1,0 +1,12 @@
+# HTTPS in front of the portal. Desktop notifications only work on HTTPS (or localhost).
+#  - A public domain name (portal-test.example.ir): Caddy gets a Let's Encrypt certificate itself.
+#  - An IP address or office-only name (192.168.1.20, yaadavar.local): Caddy uses its own local CA;
+#    install its root certificate on the test PCs once (docs/deployment.md, "Certificate on the test PCs").
+{$SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy app:3000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

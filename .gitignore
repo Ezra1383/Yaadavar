@@ -1,0 +1,18 @@
+# Installed libraries (npm install recreates them)
+node_modules/
+
+# Local MongoDB data (real or test client data, password hashes): never commit
+data/
+
+# Settings with secrets; the *.example files are templates and are committed
+.env
+.env.*
+!.env.example
+!.env.test.example
+
+# Logs and editor/OS clutter
+*.log
+npm-debug.log*
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
