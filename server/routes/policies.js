@@ -1,5 +1,5 @@
 const express = require('express');
-const { Policy, FollowUp, User } = require('../models');
+const { Policy, FollowUp, User, Client } = require('../models');
 const { asyncRoute, HttpError, escapeRegex, clean } = require('../util');
 const { can } = require('../permissions');
 const { loadPolicyFor, staffScope, isId } = require('../access');
@@ -34,7 +34,12 @@ router.get('/:id', asyncRoute(async (req, res) => {
 /* PUT /api/policies/:id – edit; reminders are regenerated. */
 router.put('/:id', asyncRoute(async (req, res) => {
   const policy = await loadPolicyFor(req, req.params.id, { edit: true });
-  const reassigning = req.body.assignedTo && String(req.body.assignedTo) !== String(policy.assignedTo);
+  const client = await Client.findById(policy.client);
+  const currentAssignee = (client && client.assignedTo) || policy.assignedTo;
+  const reassigning = req.body.assignedTo && (
+    String(req.body.assignedTo) !== String(policy.assignedTo)
+    || (client && String(req.body.assignedTo) !== String(client.assignedTo))
+  );
   if (reassigning && !can(req.user, 'policies.reassign')) throw new HttpError(403, 'Only a manager can reassign policies');
   const statusChange = req.body.status && req.body.status !== policy.status;
   if (statusChange && !can(req.user, 'policies.cancel')) throw new HttpError(403, 'Only a manager can cancel a policy');
@@ -47,7 +52,7 @@ router.put('/:id', asyncRoute(async (req, res) => {
   const { assignedTo, ...rest } = req.body;
   await policies.updatePolicy(policy, rest);
   if (reassigning) {
-    const from = await User.findById(policy.assignedTo).select('name');
+    const from = await User.findById(currentAssignee).select('name');
     await policies.reassignPolicy(policy, to._id);
     await audit(req, 'policy.reassign', { type: 'policy', id: policy._id, summary: `${policy.policyNumber}: ${from ? from.name : '?'} → ${to.name}`,
       details: { name: policy.policyNumber, from: from ? from.name : '', to: to.name },

@@ -252,11 +252,25 @@ router.put('/:id', asyncRoute(async (req, res) => {
 router.post('/:id/policies', asyncRoute(async (req, res) => {
   const client = await loadClientFor(req, req.params.id, { edit: true });
   const body = { ...req.body };
+  let reassignTo = null;
   if (body.assignedTo) {
-    if (can(req.user, 'policies.reassign')) body.assignedTo = await resolveAssignee(req, body.assignedTo);
-    else delete body.assignedTo;
+    if (can(req.user, 'policies.reassign')) {
+      reassignTo = await resolveAssignee(req, body.assignedTo);
+      body.assignedTo = reassignTo;
+    } else {
+      delete body.assignedTo;
+    }
   }
   const policy = await policies.createPolicy(client, body, req.user);
+  if (reassignTo && String(reassignTo) !== String(client.assignedTo)) {
+    const from = await User.findById(client.assignedTo).select('name');
+    const to = await User.findById(reassignTo).select('name');
+    await policies.reassignClient(client, reassignTo);
+    await audit(req, 'client.reassign', {
+      type: 'client', id: client._id, summary: `${client.firstName} ${client.lastName}: ${from ? from.name : '?'} → ${to.name}`,
+      details: { name: `${client.firstName} ${client.lastName}`, from: from ? from.name : '', to: to.name },
+    });
+  }
   res.status(201).json({ policy: { id: policy._id } });
 }));
 

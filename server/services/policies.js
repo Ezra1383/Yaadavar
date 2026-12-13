@@ -78,16 +78,18 @@ async function renewPolicy(policy, { premium, policyNumber } = {}) {
   return policy;
 }
 
-/** Reassign a client (and the policies/follow-ups that followed the old assignee). */
+/** Reassign a client together with all of their policies and open follow-ups. */
 async function reassignClient(client, newStaffId) {
-  const old = client.assignedTo;
   client.assignedTo = newStaffId;
   await client.save();
-  await Policy.updateMany({ client: client._id, assignedTo: old }, { $set: { assignedTo: newStaffId } });
-  await FollowUp.updateMany({ client: client._id, status: 'open', assignedTo: old }, { $set: { assignedTo: newStaffId } });
+  await Policy.updateMany({ client: client._id }, { $set: { assignedTo: newStaffId } });
+  await FollowUp.updateMany({ client: client._id, status: 'open' }, { $set: { assignedTo: newStaffId } });
 }
 
+/** Reassign a policy together with its client, sibling policies, and open follow-ups. */
 async function reassignPolicy(policy, newStaffId) {
+  const client = await Client.findById(policy.client);
+  if (client) await reassignClient(client, newStaffId);
   policy.assignedTo = newStaffId;
   await policy.save();
   await FollowUp.updateMany({ policy: policy._id, status: 'open' }, { $set: { assignedTo: newStaffId } });
