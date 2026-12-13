@@ -54,6 +54,8 @@
   /* Unsaved changes: forms call watchDirty(form); leaving the page asks first. */
   let dirtyForm = null;
   let lastHash = location.hash;
+  // Remember the last non-client/form route so "Back" on a client profile returns to the list instead of an edit form.
+  let lastOrigin = null;
   function watchDirty(form) {
     dirtyForm = null;
     const mark = () => { dirtyForm = form; };
@@ -100,6 +102,9 @@
         <p class="muted">${route ? t('api_managerOnly') : t('notFound')}</p>
         <a class="btn" href="#/today">${t('backToToday')}</a></div>`.value;
       return;
+    }
+    if (![viewProfile, viewClientForm, viewPolicyForm].includes(route.view)) {
+      lastOrigin = location.hash || '#/clients';
     }
     const params = path.match(route.re).slice(1);
     main.innerHTML = '<div class="spinner"></div>';
@@ -618,7 +623,11 @@
       timer = setTimeout(() => {
         q = input.value.trim();
         page = 1;
-        history.replaceState(null, '', `#/clients?${new URLSearchParams({ ...(q ? { q } : {}), ...(type ? { type } : {}) })}`);
+        const qs = new URLSearchParams({ ...(q ? { q } : {}), ...(type ? { type } : {}) }).toString();
+        const nextHash = `#/clients${qs ? `?${qs}` : ''}`;
+        history.replaceState(null, '', nextHash);
+        lastHash = nextHash;
+        lastOrigin = nextHash;
         load();
       }, 250);
     });
@@ -660,7 +669,7 @@
     ].filter(Boolean).join(I18n.lang === 'fa' ? '، ' : ', ');
 
     main.innerHTML = html`
-      <a class="back-link" href="#/today" data-back>${icon('arrowLeft', 'flip')} ${t('back')}</a>
+      <a class="back-link" href="${lastOrigin || '#/clients'}" data-back>${icon('arrowLeft', 'flip')} ${t('back')}</a>
       <section class="card profile-head">
         <div class="avatar lg">${initials(client.firstName, client.lastName)}</div>
         <div class="pinfo">
@@ -702,9 +711,6 @@
         </div>
       </div>`.value;
 
-    main.querySelector('[data-back]').addEventListener('click', (e) => {
-      if (history.length > 1) { e.preventDefault(); history.back(); }
-    });
     const logBtn = main.querySelector('[data-log]');
     logBtn.addEventListener('click', () => {
       const first = dueNow.find((f) => f.mine);
