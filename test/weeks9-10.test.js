@@ -156,7 +156,7 @@ test('validation: the shared rules are enforced on the server with field codes',
 });
 
 test('permissions: staff change only their own records; managers can do more', async () => {
-  // A client of Ali's whose one-year policy is looked after by Sara.
+  // A client of Ali's with a one-year policy; reassigning the policy also reassigns the client and sibling policies.
   const made = await boss.post('/api/clients', {
     firstName: 'Parisa', lastName: 'Ebrahimi', mobile: '09121230987', assignedTo: ids.ali, birthDate: Jalali.toISO(1370, 10, 5),
     policy: { policyType: 'yearly', product: 'fire', policyNumber: '1405/200002', startDate: T, endDate: Jalali.addYears(T, 1), premium: 9000000 },
@@ -164,35 +164,60 @@ test('permissions: staff change only their own records; managers can do more', a
   assert.equal(made.status, 201, JSON.stringify(made.data));
   ids.parisa = made.data.client.id;
   ids.parisaPolicy = made.data.policy.id;
+
+  // Before handover, Sara cannot view or change Ali's client or policy.
   assert.equal((await sara.get(`/api/clients/${ids.parisa}`)).status, 403, 'not Sara\'s client yet');
+  const editDenied = await sara.put(`/api/clients/${ids.parisa}`, { city: 'Karaj' });
+  assert.equal(editDenied.status, 403);
+  assert.equal(editDenied.data.code, 'clientNotYours');
+  assert.equal((await sara.post(`/api/clients/${ids.parisa}/policies`, {
+    policyType: 'yearly', product: 'car_body', policyNumber: '1405/200003', startDate: T, endDate: Jalali.addYears(T, 1), premium: 1000,
+  })).status, 403, 'cannot add policies to a colleague\'s client');
+  assert.equal((await sara.put(`/api/policies/${ids.parisaPolicy}`, { premium: 9500000 })).status, 403, 'cannot edit a colleague\'s policy');
+
+  // Reassigning the policy as a manager moves the client, policy, and all open follow-ups to Sara.
   const handOver = await boss.put(`/api/policies/${ids.parisaPolicy}`, { assignedTo: ids.sara });
   assert.equal(handOver.status, 200, JSON.stringify(handOver.data));
 
   const view = await sara.get(`/api/clients/${ids.parisa}`);
-  assert.equal(view.status, 200, 'policy assignee can open the client');
-  assert.equal(view.data.client.canEdit, false);
+  assert.equal(view.status, 200, 'new assignee can open the client');
+  assert.equal(view.data.client.assignedTo.id, ids.sara, 'client moved with the policy');
+  assert.equal(view.data.client.canEdit, true);
+  assert.equal(view.data.policies[0].assignedTo.id, ids.sara);
   assert.equal(view.data.policies[0].canEdit, true);
+  assert.equal((await ali.get(`/api/clients/${ids.parisa}`)).status, 403, 'previous assignee can no longer open the client');
 
-  const edit = await sara.put(`/api/clients/${ids.parisa}`, { city: 'Karaj' });
-  assert.equal(edit.status, 403);
-  assert.equal(edit.data.code, 'clientEditNotAllowed');
-  assert.equal((await sara.post(`/api/clients/${ids.parisa}/policies`, {
-    policyType: 'yearly', product: 'car_body', policyNumber: '1405/200003', startDate: T, endDate: Jalali.addYears(T, 1), premium: 1000,
-  })).status, 403, 'cannot add policies to a colleague\'s client');
+  const openAfterHandover = await FollowUp.find({ client: ids.parisa, status: 'open' });
+  assert.ok(openAfterHandover.length >= 2, 'client and policy follow-ups exist');
+  assert.ok(openAfterHandover.every((f) => String(f.assignedTo) === ids.sara), 'all open follow-ups moved to Sara');
 
-  assert.equal((await sara.put(`/api/policies/${ids.parisaPolicy}`, { premium: 9500000 })).status, 200, 'policy assignee edits the policy');
+  assert.equal((await sara.put(`/api/policies/${ids.parisaPolicy}`, { premium: 9500000 })).status, 200, 'assignee edits the policy');
   const cancel = await sara.put(`/api/policies/${ids.parisaPolicy}`, { status: 'cancelled' });
   assert.equal(cancel.status, 403, 'staff cannot cancel policies');
   assert.equal((await sara.put(`/api/policies/${ids.parisaPolicy}`, { assignedTo: ids.ali })).status, 403, 'staff cannot reassign');
 
-  // The birthday reminder belongs to Ali, the client's owner: Sara can see the client but not close Ali's call.
-  const aliOwned = await FollowUp.findOne({ client: ids.parisa, assignedTo: ids.ali, status: 'open' });
-  assert.ok(aliOwned, 'birthday reminder assigned to the client owner');
-  const r = await sara.post(`/api/clients/${ids.parisa}/calls`, { followUpId: String(aliOwned._id), outcome: 'answered_will_pay' });
+  // Adding a second policy as a manager with a different assignee moves the client and existing policy together.
+  const second = await boss.post(`/api/clients/${ids.parisa}/policies`, {
+    policyType: 'yearly', product: 'car_body', policyNumber: '1405/200004', startDate: T, endDate: Jalali.addYears(T, 1), premium: 2000000, assignedTo: ids.ali,
+  });
+  assert.equal(second.status, 201, JSON.stringify(second.data));
+  const afterAdd = await boss.get(`/api/clients/${ids.parisa}`);
+  assert.equal(afterAdd.data.client.assignedTo.id, ids.ali);
+  assert.ok(afterAdd.data.policies.every((p) => p.assignedTo.id === ids.ali), 'all policies match the client assignee');
+
+  // Reassigning back via either policy updates the client and sibling policies too.
+  assert.equal((await boss.put(`/api/policies/${ids.parisaPolicy}`, { assignedTo: ids.sara })).status, 200);
+  const afterPolicyEdit = await boss.get(`/api/clients/${ids.parisa}`);
+  assert.equal(afterPolicyEdit.data.client.assignedTo.id, ids.sara);
+  assert.ok(afterPolicyEdit.data.policies.every((p) => p.assignedTo.id === ids.sara), 'sibling policy also moved to Sara');
+
+  // A follow-up explicitly reassigned to another staff member cannot be closed by Sara.
+  const policyCall = await FollowUp.findOne({ policy: ids.parisaPolicy, status: 'open' });
+  assert.equal(String(policyCall.assignedTo), ids.sara);
+  assert.equal((await boss.post(`/api/followups/${policyCall._id}/reassign`, { assignedTo: ids.ali })).status, 200);
+  const r = await sara.post(`/api/clients/${ids.parisa}/calls`, { followUpId: String(policyCall._id), outcome: 'answered_will_pay' });
   assert.equal(r.status, 403);
   assert.equal(r.data.code, 'followUpNotYours');
-  const policyCall = await FollowUp.findOne({ policy: ids.parisaPolicy, status: 'open' });
-  assert.equal(String(policyCall.assignedTo), ids.sara, 'the policy\'s renewal calls moved to Sara');
 
   for (const path of ['/api/overview', '/api/usability/sessions', '/api/feedback/export.csv', '/api/users']) {
     assert.equal((await sara.get(path)).status, 403, path);
